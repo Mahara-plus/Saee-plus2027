@@ -236,18 +236,6 @@ export default {
       }
 
       // =========================================
-      // PUBLIC SITE STATISTICS (registered accounts)
-      // Keep this endpoint independent from project moderation so
-      // adding/editing/deleting youth projects never changes user totals.
-      // =========================================
-      if (path === '/api/statistics' && req.method === 'GET') {
-        const row = await env.DB.prepare(
-          'SELECT COUNT(*) AS users FROM users'
-        ).first();
-        return reply({ users: Number(row?.users || 0) });
-      }
-
-      // =========================================
       // VOCATIONAL PROJECTS: student submissions + admin moderation
       // =========================================
       if (path === '/api/vocational-projects') {
@@ -268,25 +256,15 @@ export default {
           reviewed_at INTEGER,
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         )`).run();
-        // Backward-compatible additions; these columns do not affect users or site statistics.
-        for (const column of ['instagram_url', 'facebook_url', 'phone']) {
-          try { await env.DB.prepare(`ALTER TABLE vocational_projects ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`).run(); } catch (_) { /* already exists */ }
-        }
 
         if (req.method === 'GET') {
           const user = await identity(req, env);
-          const params = new URL(req.url).searchParams;
-          if (params.get('admin') === '1') {
+          if (new URL(req.url).searchParams.get('admin') === '1') {
             if (!user?.is_admin) return fail('هذه الصفحة للإدارة فقط.', 403);
-            const rows = await env.DB.prepare(`SELECT id, user_id, student_name, email, title, field, project_type, description, image_url, contact, instagram_url, facebook_url, phone, status, admin_note, created_at, reviewed_at FROM vocational_projects ORDER BY created_at DESC LIMIT 500`).all();
+            const rows = await env.DB.prepare(`SELECT id, user_id, student_name, email, title, field, project_type, description, image_url, contact, status, admin_note, created_at, reviewed_at FROM vocational_projects ORDER BY created_at DESC LIMIT 500`).all();
             return reply({ projects: rows.results || [] });
           }
-          if (params.get('mine') === '1') {
-            if (!user) return fail('سجّل الدخول أولاً.', 401);
-            const rows = await env.DB.prepare(`SELECT id, student_name, title, field, project_type, description, image_url, contact, instagram_url, facebook_url, phone, status, admin_note, created_at, reviewed_at FROM vocational_projects WHERE user_id = ? ORDER BY created_at DESC LIMIT 100`).bind(user.id).all();
-            return reply({ projects: rows.results || [] });
-          }
-          const rows = await env.DB.prepare(`SELECT id, student_name, title, field, project_type, description, image_url, contact, instagram_url, facebook_url, phone, created_at FROM vocational_projects WHERE status = 'approved' ORDER BY reviewed_at DESC, created_at DESC LIMIT 200`).all();
+          const rows = await env.DB.prepare(`SELECT id, student_name, title, field, project_type, description, image_url, contact, created_at FROM vocational_projects WHERE status = 'approved' ORDER BY reviewed_at DESC, created_at DESC LIMIT 200`).all();
           return reply({ projects: rows.results || [] });
         }
 
@@ -294,40 +272,6 @@ export default {
           const user = await identity(req, env);
           if (!user) return fail('سجّل الدخول أولاً حتى تتمكن من إرسال مشروعك.', 401);
           const body = await readBody(req);
-          const action = String(body.action || '');
-          if (action === 'delete') {
-            const id = String(body.id || '').trim();
-            if (!/^vp_[a-f0-9]{1,24}$/.test(id)) return fail('معرّف المشروع غير صالح.');
-            const result = user.is_admin
-              ? await env.DB.prepare(`DELETE FROM vocational_projects WHERE id = ?`).bind(id).run()
-              : await env.DB.prepare(`DELETE FROM vocational_projects WHERE id = ? AND user_id = ?`).bind(id, user.id).run();
-            if (!result.meta.changes) return fail('المشروع غير موجود أو لا تملك صلاحية حذفه.', 404);
-            return reply({ success: true, message: 'تم حذف المشروع.' });
-          }
-          if (action === 'update') {
-            const id = String(body.id || '').trim();
-            if (!/^vp_[a-f0-9]{1,24}$/.test(id)) return fail('معرّف المشروع غير صالح.');
-            const studentName = String(body.studentName || '').trim().slice(0, 100);
-            const title = String(body.title || '').trim().slice(0, 120);
-            const field = String(body.field || '').trim().slice(0, 100);
-            const projectType = String(body.projectType || '').trim().slice(0, 40);
-            const description = String(body.description || '').trim().slice(0, 2000);
-            const imageUrl = String(body.imageUrl || '').trim().slice(0, 1000);
-            const contact = String(body.contact || '').trim().slice(0, 160);
-            const instagramUrl = String(body.instagramUrl || '').trim().slice(0, 1000);
-            const facebookUrl = String(body.facebookUrl || '').trim().slice(0, 1000);
-            const phone = String(body.phone || '').trim().slice(0, 40);
-            if (!studentName || !title || !field || !projectType || description.length < 10) return fail('أكمل الحقول المطلوبة، واجعل وصف المشروع 10 أحرف على الأقل.');
-            if (imageUrl && !/^https:\/\//i.test(imageUrl)) return fail('رابط الصورة يجب أن يبدأ بـ https://');
-          if ([instagramUrl, facebookUrl].some(url => url && !/^https:\/\//i.test(url))) return fail('روابط التواصل يجب أن تبدأ بـ https://');
-            if ([instagramUrl, facebookUrl].some(url => url && !/^https:\/\//i.test(url))) return fail('روابط التواصل يجب أن تبدأ بـ https://');
-            if (!['منتج','خدمة','فكرة إبداعية'].includes(projectType)) return fail('نوع المشروع غير صالح.');
-            const result = user.is_admin
-              ? await env.DB.prepare(`UPDATE vocational_projects SET student_name=?,title=?,field=?,project_type=?,description=?,image_url=?,contact=?,instagram_url=?,facebook_url=?,phone=? WHERE id=?`).bind(studentName,title,field,projectType,description,imageUrl,contact,instagramUrl,facebookUrl,phone,id).run()
-              : await env.DB.prepare(`UPDATE vocational_projects SET student_name=?,title=?,field=?,project_type=?,description=?,image_url=?,contact=?,instagram_url=?,facebook_url=?,phone=?,status='pending',admin_note='',reviewed_at=NULL WHERE id=? AND user_id=?`).bind(studentName,title,field,projectType,description,imageUrl,contact,instagramUrl,facebookUrl,phone,id,user.id).run();
-            if (!result.meta.changes) return fail('المشروع غير موجود أو لا تملك صلاحية تعديله.', 404);
-            return reply({ success: true, message: user.is_admin ? 'تم تحديث المشروع.' : 'تم تحديث المشروع وإرساله للمراجعة من جديد.' });
-          }
           const studentName = String(body.studentName || '').trim().slice(0, 100);
           const title = String(body.title || '').trim().slice(0, 120);
           const field = String(body.field || '').trim().slice(0, 100);
@@ -335,16 +279,13 @@ export default {
           const description = String(body.description || '').trim().slice(0, 2000);
           const imageUrl = String(body.imageUrl || '').trim().slice(0, 1000);
           const contact = String(body.contact || '').trim().slice(0, 160);
-          const instagramUrl = String(body.instagramUrl || '').trim().slice(0, 1000);
-          const facebookUrl = String(body.facebookUrl || '').trim().slice(0, 1000);
-          const phone = String(body.phone || '').trim().slice(0, 40);
           if (!studentName || !title || !field || !projectType || description.length < 10) return fail('أكمل الحقول المطلوبة، واجعل وصف المشروع 10 أحرف على الأقل.');
           if (imageUrl && !/^https:\/\//i.test(imageUrl)) return fail('رابط الصورة يجب أن يبدأ بـ https://');
           if (!['منتج','خدمة','فكرة إبداعية'].includes(projectType)) return fail('نوع المشروع غير صالح.');
           if (!await throttle(env, user.id + ':vocational-submit', 8)) return fail('أرسلت طلبات كثيرة. حاول لاحقاً.', 429);
           const id = 'vp_' + random().slice(0, 24);
           const now = Date.now();
-          await env.DB.prepare(`INSERT INTO vocational_projects (id,user_id,student_name,email,title,field,project_type,description,image_url,contact,instagram_url,facebook_url,phone,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, 'pending', ?)`).bind(id,user.id,studentName,user.email,title,field,projectType,description,imageUrl,contact,instagramUrl,facebookUrl,phone,now).run();
+          await env.DB.prepare(`INSERT INTO vocational_projects (id,user_id,student_name,email,title,field,project_type,description,image_url,contact,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?, 'pending', ?)`).bind(id,user.id,studentName,user.email,title,field,projectType,description,imageUrl,contact,now).run();
           return reply({ success: true, message: 'تم إرسال مشروعك إلى الإدارة للمراجعة. لن يظهر للزوار إلا بعد الموافقة.' }, 201);
         }
         return fail('الطريقة غير مدعومة.', 405);
@@ -356,7 +297,7 @@ export default {
         await env.DB.prepare(`CREATE TABLE IF NOT EXISTS vocational_projects (
           id TEXT PRIMARY KEY, user_id TEXT NOT NULL, student_name TEXT NOT NULL, email TEXT NOT NULL,
           title TEXT NOT NULL, field TEXT NOT NULL, project_type TEXT NOT NULL, description TEXT NOT NULL,
-          image_url TEXT NOT NULL DEFAULT '', contact TEXT NOT NULL DEFAULT '', instagram_url TEXT NOT NULL DEFAULT '', facebook_url TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
+          image_url TEXT NOT NULL DEFAULT '', contact TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
           admin_note TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, reviewed_at INTEGER,
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         )`).run();

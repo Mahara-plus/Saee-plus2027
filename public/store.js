@@ -5,11 +5,16 @@ window.SiteStore = (() => {
   const key = "sai-plus-cms-v1";
   const remote = true;
   const ADMIN_TOKEN_KEY = "saee-plus-admin-token-v1";
+  // Discard legacy admin tokens that older releases persisted beyond the tab.
+  try { localStorage.removeItem(ADMIN_TOKEN_KEY); } catch (_) {}
 
+  // Admin bearer tokens are tab-scoped: unlike localStorage, sessionStorage
+  // is cleared when the tab's browsing session ends. This reduces persistence
+  // if a device is shared. It does not replace XSS prevention.
   function authHeaders(initial = {}) {
     const headers = new Headers(initial);
     try {
-      const token = localStorage.getItem(ADMIN_TOKEN_KEY);
+      const token = sessionStorage.getItem(ADMIN_TOKEN_KEY);
       if (token && /^[a-f0-9]{64}$/i.test(token)) headers.set("Authorization", `Bearer ${token}`);
     } catch (_) {}
     return headers;
@@ -32,7 +37,15 @@ window.SiteStore = (() => {
     JSON.parse(JSON.stringify(value));
 
   const imageSrc = (value) => {
-    value = String(value || "");
+    // Preserve direct HTTPS image URLs exactly (including CDN query strings).
+    // Trim accidental whitespace copied with the URL, but never rewrite the host/path.
+    value = String(value || "").trim();
+    if (/^https:\/\//i.test(value)) {
+      try {
+        const parsed = new URL(value);
+        if (parsed.protocol === "https:" && parsed.hostname && !/[<>"']/.test(value)) return value;
+      } catch (_) { return ""; }
+    }
 
     if (
       /^data:image\/(png|jpeg|webp|gif);base64,[a-zA-Z0-9+/=]+$/.test(value) ||
@@ -216,6 +229,9 @@ window.SiteStore = (() => {
     data.notice = String(data.notice ?? "");
     data.mapNotice = String(data.mapNotice ?? "");
     data.chatbot = normalizeChatbot(data.chatbot);
+    data.opportunities = Array.isArray(data.opportunities) ? data.opportunities.filter(x => x && typeof x.title === "string").slice(0, 10) : [];
+    data.nahnoUrl = typeof data.nahnoUrl === "string" ? data.nahnoUrl.slice(0, 1000) : "";
+    data.libraryWhatsappUrl = typeof data.libraryWhatsappUrl === "string" ? data.libraryWhatsappUrl.trim().slice(0, 1000) : "";
 
     return clone(data);
   }
@@ -246,7 +262,14 @@ window.SiteStore = (() => {
     return body;
   }
 
-  async function refresh(silent = false) {
+  let refreshInFlight = null;
+
+  function refresh(silent = false) {
+    // Reuse an active request so focus, visibility and polling events cannot
+    // create overlapping requests or race to replace the shared content.
+    if (refreshInFlight) return refreshInFlight;
+
+    refreshInFlight = (async () => {
     const previousRevision = Number(state.revision || 0);
     if (!silent) {
       // Keep the current/default content visible while the network request runs.
@@ -300,6 +323,11 @@ window.SiteStore = (() => {
       notify();
       return state;
     }
+    })();
+
+    return refreshInFlight.finally(() => {
+      refreshInFlight = null;
+    });
   }
 
   // Compress embedded images only when the complete content payload approaches
@@ -429,7 +457,9 @@ window.SiteStore = (() => {
     if (!remote) throw Error('تسجيل الدخول المركزي غير مفعّل في هذه النسخة.');
     const result = await apiPost('/api/admin-login', { password: String(password || '') });
     if (result && typeof result.token === 'string' && /^[a-f0-9]{64}$/i.test(result.token)) {
-      localStorage.setItem(ADMIN_TOKEN_KEY, result.token);
+      sessionStorage.setItem(ADMIN_TOKEN_KEY, result.token);
+      // Remove any legacy persistent copy from older versions.
+      try { localStorage.removeItem(ADMIN_TOKEN_KEY); } catch (_) {}
     }
     await refresh();
     if (!canEdit) throw Error('تم تسجيل الدخول، لكن الخادم لم يمنح صلاحية الإدارة. تحقق من إعدادات الخادم.');
@@ -438,7 +468,7 @@ window.SiteStore = (() => {
 
   async function logoutAdmin() {
     if (!remote) return true;
-    try { await apiPost('/api/logout'); } finally { try { localStorage.removeItem(ADMIN_TOKEN_KEY); } catch (_) {} canEdit = false; await refresh(); }
+    try { await apiPost('/api/logout'); } finally { try { sessionStorage.removeItem(ADMIN_TOKEN_KEY); localStorage.removeItem(ADMIN_TOKEN_KEY); } catch (_) {} canEdit = false; await refresh(); }
     return true;
   }
 
@@ -486,7 +516,7 @@ window.SiteStore = (() => {
     if (!document.hidden && location.hash !== '#admin' && !busy) {
       refresh(true).catch(() => {});
     }
-  }, 2000);
+  }, 15000);
 
   return {
     get state() { return state; },
